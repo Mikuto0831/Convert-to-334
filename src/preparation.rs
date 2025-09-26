@@ -9,16 +9,22 @@ enum Operator {
 }
 
 impl Operator {
-    fn apply(&self, a: i32, b: i32) -> Option<i32> {
+    fn apply(&self, a: i64, b: i64) -> Option<i64> {
         match self {
             Operator::Add => Some(a + b),
             Operator::Sub => Some(a - b),
             Operator::Mul => Some(a * b),
-            Operator::Div => if b != 0 { Some(a / b) } else { None },
+            Operator::Div => {
+                if b != 0 {
+                    Some(a / b)
+                } else {
+                    None
+                }
+            }
         }
     }
-    
-    fn to_string(&self) -> &str {
+
+    fn to_str(&self) -> &'static str {
         match self {
             Operator::Add => "+",
             Operator::Sub => "-",
@@ -26,145 +32,172 @@ impl Operator {
             Operator::Div => "/",
         }
     }
-    
-    fn precedence(&self) -> i32 {
-        match self {
-            Operator::Mul | Operator::Div => 2,
-            Operator::Add | Operator::Sub => 1,
+
+    fn from_str(s: &str) -> Option<Operator> {
+        match s {
+            "+" => Some(Operator::Add),
+            "-" => Some(Operator::Sub),
+            "*" => Some(Operator::Mul),
+            "/" => Some(Operator::Div),
+            _ => None,
         }
     }
 }
-
-// 与えられたn桁の数字の並びを保持したまま、作ることができる組み合わせを全て作成
-pub fn create_combination(n: &[i32]) -> Vec<Vec<i32>> {
-    let mut result: Vec<Vec<i32>> = Vec::new();
-    for i in 0..n.len() {
-        result.extend(number_combinations(&n, i as u32));
-    }
-
-    result
-}
-
-// 与えられた数字の並びから、指定された数のカンマを挿入する組み合わせを全て作成
-fn number_combinations(n: &[i32], comma: u32) -> Vec<Vec<i32>>{
+// 部分列の先頭を切り出して数に変換して、残りを結合する。
+// `comma` ＝残りに挿入するカンマの数
+fn number_combinations(n: &[i64], comma: usize) -> Vec<Vec<i64>> {
     if comma == 0 {
         return vec![trans_list_to_number(n)];
     }
 
-    let mut result: Vec<Vec<i32>> = Vec::new();
-    for i in 1..(n.len()-comma as usize+1) {
-        for sublist in number_combinations(&n[i..].to_vec(), comma-1) {
-            let mut combined = trans_list_to_number(&n[..i]);
+    let mut result: Vec<Vec<i64>> = Vec::new();
+
+    // i = 切り出す先頭の長さ（1..= n.len()-comma）
+    let max_i = n.len().saturating_sub(comma);
+    for i in 1..=max_i {
+        let left = trans_list_to_number(&n[..i]);
+        for sublist in number_combinations(&n[i..], comma - 1) {
+            let mut combined = left.clone();
             combined.extend(sublist);
             result.push(combined);
         }
     }
-
     result
 }
 
-fn trans_list_to_number(n: &[i32]) -> Vec<i32> {
-    let mut result = 0;
-
-    for i in n {
-        result = result * 10 + i;
+// 桁列を整数に変換して1要素のベクタにする。
+// 例: [3,3] -> vec![33]
+fn trans_list_to_number(n: &[i64]) -> Vec<i64> {
+    let mut result = 0i64;
+    for &d in n {
+        result = result * 10 + d;
     }
-
     vec![result]
 }
 
-pub fn create_all_combinations(n: &[i32]) -> HashMap<i32, Vec<String>> {
-    let mut result: HashMap<i32, Vec<String>> = HashMap::new();
-
-    for i in create_combination(&n) {
-        result.extend(calculate_all_expressions(&i));
+// 与えられた組み合わせから、順序を保ったまま生成できる
+// すべての式を生成して、結果値 -> RPN 式列 のマップを返す。
+// 返り値: HashMap<計算結果, Vec<RPN文字列>>
+fn calculate_all_expressions(nums: &[i64]) -> HashMap<i64, Vec<String>> {
+    let mut map: HashMap<i64, Vec<String>> = HashMap::new();
+    if nums.is_empty() {
+        return map;
     }
 
-    result
+    // 再帰で全ての式（RPNのみ）を生成する
+    let rpn_list = generate_all_exprs(nums);
+
+    for rpn in rpn_list {
+        if let Some(val) = evaluate_rpn(&rpn) {
+            let entry = map.entry(val).or_insert_with(Vec::new);
+            entry.push(rpn.clone());
+        }
+    }
+
+    // 重複除去と短い式優先（RPN文字列長でソート）
+    for (_k, v) in map.iter_mut() {
+        v.sort_by_key(|s| (s.len(), s.clone()));
+        v.dedup();
+    }
+
+    map
 }
 
-// 与えられた数字の組み合わせで全ての計算式を計算
-// 計算結果と計算式のリストのマップを返す
-fn calculate_all_expressions(numbers: &[i32]) -> HashMap<i32, Vec<String>> {
-    let mut results: HashMap<i32, Vec<String>> = HashMap::new();
-    
-    if numbers.len() == 1 {
-        results.insert(numbers[0], vec![numbers[0].to_string()]);
-        return results;
+// 入力数列に対して、順序を保ったまますべての
+// 二分木構造（＝括弧の入れ方）と演算子割当を生成し、
+// 各組合せの RPN 文字列を返す。
+// RPN のトークンは空白で区切る。
+fn generate_all_exprs(nums: &[i64]) -> Vec<String> {
+    if nums.len() == 1 {
+        return vec![nums[0].to_string()];
     }
-    
-    let operators = [Operator::Add, Operator::Sub, Operator::Mul, Operator::Div];
-    
-    for i in 1..numbers.len() {
-        let left_map = calculate_all_expressions(&numbers[..i]);
-        let right_map = calculate_all_expressions(&numbers[i..]);
-        
-        for (&left_val, left_formulas) in left_map.iter() {
-            for (&right_val, right_formulas) in right_map.iter() {
-                for &op in &operators {
-                    // 除算の場合は割り切れるかチェック
-                    let should_calculate = match op {
-                        Operator::Div => right_val != 0 && left_val % right_val == 0,
-                        _ => true
-                    };
-                    if should_calculate {
-                        if let Some(value) = op.apply(left_val, right_val) {
-                            // 値がある場合、式を作成
-                            for left_formula in left_formulas {
-                                for right_formula in right_formulas {
-                                    // 括弧が必要か判定
-                                    let formula = if needs_parentheses(left_formula, op) && needs_parentheses(right_formula, op) {
-                                        format!("({}){}({})", left_formula, op.to_string(), right_formula)
-                                    } else if needs_parentheses(left_formula, op) {
-                                        format!("({}){}{}", left_formula, op.to_string(), right_formula)
-                                    } else if needs_parentheses(right_formula, op) {
-                                        format!("{}{}({})", left_formula, op.to_string(), right_formula)
-                                    } else {
-                                        format!("{}{}{}", left_formula, op.to_string(), right_formula)
-                                    };
-                                    
-                                    results.entry(value)
-                                        .or_insert_with(Vec::new)
-                                        .push(formula);
-                                }
-                            }
-                        }
-                    }
+
+    let mut results: Vec<String> = Vec::new();
+
+    // split point: left uses first k operands, right uses the rest
+    for k in 1..nums.len() {
+        let left = &nums[..k];
+        let right = &nums[k..];
+
+        let left_exprs = generate_all_exprs(left);
+        let right_exprs = generate_all_exprs(right);
+
+        for lrpn in &left_exprs {
+            for rrpn in &right_exprs {
+                for op in &[Operator::Add, Operator::Sub, Operator::Mul, Operator::Div] {
+                    // RPN: left right op
+                    let rpn = format!("{} {} {}", lrpn, rrpn, op.to_str());
+                    results.push(rpn);
                 }
             }
         }
     }
-    
-    // 各値の式リストから重複を除去し、最短の式を優先
-    for formulas in results.values_mut() {
-        formulas.sort_by_key(|formula| formula.len());
-        formulas.dedup();
-    }
-    
+
     results
 }
 
-// 与えられた計算式に括弧が必要か判定
-fn needs_parentheses(formula: &str, parent_op: Operator) -> bool {
-    if !formula.contains('+') && !formula.contains('-') && 
-       !formula.contains('*') && !formula.contains('/') {
-        return false;
+// RPN する（失敗時は None）。
+// トークンは空白区切りで、演算は整数演算（割り算はゼロ除算で失敗）。
+fn evaluate_rpn(rpn: &str) -> Option<i64> {
+    let mut stack: Vec<i64> = Vec::new();
+    for tok in rpn.split_whitespace() {
+        if let Ok(n) = tok.parse::<i64>() {
+            stack.push(n);
+        } else if let Some(op) = Operator::from_str(tok) {
+            // pop right then left
+            if stack.len() < 2 {
+                return None;
+            }
+            let b = stack.pop().unwrap();
+            let a = stack.pop().unwrap();
+            if let Some(res) = op.apply(a, b) {
+                stack.push(res);
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        }
     }
-    
-    let last_op = formula.chars()
-        .find(|&c| c == '+' || c == '-' || c == '*' || c == '/')
-        .and_then(|c| match c {
-            '+' => Some(Operator::Add),
-            '-' => Some(Operator::Sub),
-            '*' => Some(Operator::Mul),
-            '/' => Some(Operator::Div),
-            _ => None,
-        });
-    
-    if let Some(last_op) = last_op {
-        // 親の演算子よりも優先度が低い(加算と引算)場合は括弧が必要
-        last_op.precedence() < parent_op.precedence()
+    if stack.len() == 1 {
+        Some(stack[0])
     } else {
-        false
+        None
     }
 }
+
+// すべての組み合わせを返す。
+// [3,3,4] -> [[3,3,4], [33,4], [3,34], [334]]
+pub fn create_combination(n: &[i64]) -> Vec<Vec<i64>> {
+    let mut result: Vec<Vec<i64>> = Vec::new();
+    if n.is_empty() {
+        return result;
+    }
+    for comma in 0..n.len() {
+        result.extend(number_combinations(n, comma));
+    }
+    result
+}
+
+// 与えられた桁列に対するすべての結合パターンごとに式を生成・評価し、
+// 結果値 -> RPN 式列 の総合マップを返す。
+pub fn create_all_combinations(n: &[i64]) -> HashMap<i64, Vec<String>> {
+    let mut result: HashMap<i64, Vec<String>> = HashMap::new();
+
+    for comb in create_combination(n) {
+        let map = calculate_all_expressions(&comb);
+        for (k, mut v) in map {
+            let entry = result.entry(k).or_insert_with(Vec::new);
+            entry.append(&mut v);
+        }
+    }
+
+    // 最終的な重複除去・ソート（短い式優先）
+    for (_k, v) in result.iter_mut() {
+        v.sort_by_key(|s| (s.len(), s.clone()));
+        v.dedup();
+    }
+
+    result
+}
+
